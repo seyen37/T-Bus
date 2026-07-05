@@ -1,0 +1,28 @@
+name = "commuter-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Dev server
+[dev]
+port = 8787
+local_protocol = "http"
+
+# === Secrets (set via `wrangler secret put <KEY>`, do NOT commit) ===
+#   TDX_CLIENT_ID
+#   TDX_CLIENT_SECRET
+#
+# Mock mode：若未設定上述兩個 secret，Worker 自動回傳 mock 資料（開發期用）。
+# TDX 審核通過後執行：
+#   wrangler secret put TDX_CLIENT_ID
+#   wrangler secret put TDX_CLIENT_SECRET
+
+# === KV namespace (v2 真資料接上後啟用，用來快取 TDX 回應) ===
+# [[kv_namespaces]]
+# binding = "CACHE"
+# id = "..."  # 執行 `wrangler kv:namespace create CACHE` 後填入
+
+[vars]
+# 非敏感的設定值，可進 repo
+CACHE_TTL_ETA_SECONDS = "15"
+CACHE_TTL_STATIC_SECONDS = "86400"
+ALLOWED_ORIGINS = "http://localhost:3721,http://localhost:5173"

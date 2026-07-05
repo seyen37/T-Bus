@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+cloudflare-worker/node_modules/
+
+# Build outputs
+dist/
+*.tsbuildinfo
+
+# Environment secrets（TDX credentials 等）
+.env
+.env.local
+*.local
+cloudflare-worker/.dev.vars
+cloudflare-worker/.wrangler/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code 內部儲存（不 commit）
+.claude/projects/
+.claude/worktrees/
+.claude/todos/
+.claude/settings.local.json
+.claude/.cache/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Cache
+__pycache__/
