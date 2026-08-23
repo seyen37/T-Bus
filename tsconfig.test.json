@@ -1,0 +1,14 @@
+{
+  "//": "只編譯純邏輯檔（不含 React / DOM）給 node --test 用。mergeStops 對 types 是 import type，編譯後會被完全抹除，所以產出是自足的單檔。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "skipLibCheck": true,
+    "outDir": "dist-test",
+    "rootDir": "src"
+  },
+  "include": ["src/commuter/lib/mergeStops.ts"]
+}
