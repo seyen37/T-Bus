@@ -1,0 +1,22 @@
+# 行尾正規化。
+#
+# 2026-08-23：沒有這個檔案時，git 的行為完全取決於每台機器的 core.autocrlf。
+# 本 repo 的 initial commit 存的是 LF，而工作區的 src/** 是 CRLF，
+# 又剛好沒設 core.autocrlf（不轉換）—— 於是 26 個檔案「每一行都算改過」，
+# 39 個修改檔裡有 5,400 行是純行尾雜訊，把真正的 2,432 行工作蓋掉。
+#
+# `text=auto` 讓 git 一律在 repo 內存 LF、檢出時依平台轉換，
+# 與各機器的 core.autocrlf 設定無關。換一台機器也不會復發。
+* text=auto
+
+# 明確標記二進位，避免被當文字做行尾轉換而損毀
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.woff binary
+*.woff2 binary

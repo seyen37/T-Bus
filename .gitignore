@@ -32,3 +32,12 @@ npm-debug.log*
 
 # Cache
 __pycache__/
+
+# Spike 產出（gtfs-spike.mjs 的下載與解壓結果，不 commit）
+spike-out/
+
+# node --test 的編譯產出（tsconfig.test.json / cloudflare-worker 的 build:test）
+dist-test/
+
+# TDX 原始傾印（截斷調查的除錯產物，4 MB，無程式引用）
+cloudflare-worker/taipei-stops.json
