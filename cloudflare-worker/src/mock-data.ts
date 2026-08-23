@@ -5,7 +5,7 @@
  * 真 TDX 接上後這整個檔案就不再被呼叫（見 tdx-client.ts）。
  */
 
-import type { BusStop, StopRoute, StopETA, ETAStatus } from "./types";
+import type { BusStop, StopRoute, StopETA, ETAStatus } from "./types.js";
 
 // ──────────────────────────────────────────────────
 // 站點

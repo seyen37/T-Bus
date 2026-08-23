@@ -8,11 +8,14 @@
     "dev": "wrangler dev --port 8787",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "tail": "wrangler tail"
+    "tail": "wrangler tail",
+    "build:test": "tsc --outDir dist",
+    "test": "npm run build:test && node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250101.0",
+    "@cloudflare/workers-types": "^5.20260821.1",
     "typescript": "^5.7.0",
-    "wrangler": "^3.100.0"
-  }
+    "wrangler": "^4.125.0"
+  },
+  "type": "module"
 }

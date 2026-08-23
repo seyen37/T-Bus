@@ -16,13 +16,63 @@ local_protocol = "http"
 #   wrangler secret put TDX_CLIENT_ID
 #   wrangler secret put TDX_CLIENT_SECRET
 
-# === KV namespace (v2 真資料接上後啟用，用來快取 TDX 回應) ===
-# [[kv_namespaces]]
-# binding = "CACHE"
-# id = "..."  # 執行 `wrangler kv:namespace create CACHE` 後填入
+# === KV namespace — 靜態資料跨 isolate 快取 ===
+#
+# 為什麼需要：記憶體快取只活在單一 isolate 內，isolate 頻繁回收又多個平行，
+# 每個冷 isolate 首次被打到就要重抓整城市站點 + StopOfRoute，這才是 TDX
+# TDX 額度（每分鐘 5 次）真正的消耗來源。KV 讓 24h TTL 是真的 24h。
+#
+# namespace 已於 2026-08-20 建立（commuter-api-CACHE / commuter-api-CACHE_preview）。
+# 若要在別的 Cloudflare 帳號重建，從 cloudflare-worker/ 目錄執行：
+#   npx wrangler kv namespace create CACHE
+#   npx wrangler kv namespace create CACHE --preview     # 本機 wrangler dev 用
+#   （wrangler 是本地 devDependency，沒裝全域，所以要加 npx）
+#
+# 備註：Env.CACHE 是 optional，binding 拿掉也不會壞，只是退回純記憶體快取、
+# 等於這層優化沒生效。
+[[kv_namespaces]]
+binding = "CACHE"
+id = "dcf0b24363d843839a7bd4a8d8beec56"
+preview_id = "27a29615d4ff4e68a69afe0e93e8b345"
+
+# === Cron — 預熱靜態快取（citiesNear 涵蓋的 17 個縣市）===
+#
+# 每小時一班，每班 3 個城市 = 9 個 TDX request。
+#
+# 為什麼切這麼碎：TDX 個人會員的真實限制是「每分鐘 5 次」（2026-08-20 實測，
+# response header 寫著 x-ratelimit-limit-minute: 5），不是專案裡原本到處寫的
+# 「每小時 50 次」—— 那個數字是錯的。
+# 預熱還會主動讓路給使用者的即時查詢，所以一班約需 3 分鐘。
+# 一次熱完 17 個城市要十幾分鐘，超過 Cloudflare scheduled worker 執行時間上限。
+#
+# 24 小時內每個城市輪到約 4 次（gcd(3,17)=1 保證不漏），TTL 24h 餘裕充足。
+# === Rate limiting — 擋隨手濫用 ===
+#
+# Worker 是公開的，CORS 只擋瀏覽器擋不住 curl。沒有這層的話，任何人都能
+# 直接打 API，把 Cloudflare 的 10 萬請求/日與 KV 讀取額度耗掉。
+#
+# ⚠️ 計數器是 **per-colo**（每個 Cloudflare 節點各自算），分散來源會拿到多份
+# 額度。這層只擋得住隨手濫用，擋不住認真的攻擊。真正把 TDX 損害封頂的是
+# tdx-client.ts 的 tdxFetchCachedStaleOk（額度見底改回過期快取）。
+#
+# 60/分鐘怎麼來的：前端每 10 秒 poll 一次 ETA = 6/分鐘，加上 nearby 與搜尋，
+# 正常使用者遠低於 60。但要留餘裕給 NAT 後面共用同一個對外 IP 的多個使用者。
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
+[triggers]
+crons = ["0 * * * *"]
 
 [vars]
 # 非敏感的設定值，可進 repo
-CACHE_TTL_ETA_SECONDS = "15"
-CACHE_TTL_STATIC_SECONDS = "86400"
+#
+# 註：快取 TTL 刻意不放在這裡。它們跟 TDX 每分鐘 5 次的額度是綁在一起算的
+# （ETA 20 秒 = 每分鐘 3 次，留 2 次給預熱），把數字跟推導理由拆開放很容易
+# 被人隨手改壞。而且改 var 一樣要 redeploy，放這裡沒有任何好處。
+# 要調就改 src/tdx-endpoints.ts 頂端的 TTL_* 常數，那裡有完整說明。
 ALLOWED_ORIGINS = "http://localhost:3721,http://localhost:5173"
