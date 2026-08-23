@@ -80,10 +80,14 @@ function mergeETAs(arr: BusStop[]): StopETA[] {
 
 /**
  * 把 stops 中屬於同一根實體招牌（同名 + 同向 + 同址/座標）的多筆 StopUID 合併。
- * 單筆直接 pass-through。最終排序保持距離升序。
+ * 最終排序保持距離升序。
+ *
+ * 注意：這裡刻意沒有「單筆就直接 pass-through」的捷徑。
+ * 原本有那條捷徑，結果是孤立站牌會跳過 mergeRoutes / mergeETAs，
+ * 同一條路線重複出現時就直接顯示重複的 badge。單筆也要走去重。
  */
 export function mergeSamePhysicalStops(stops: BusStop[]): BusStop[] {
-  if (stops.length < 2) return stops;
+  if (stops.length === 0) return stops;
 
   const groups = new Map<string, BusStop[]>();
   for (const s of stops) {
@@ -95,10 +99,6 @@ export function mergeSamePhysicalStops(stops: BusStop[]): BusStop[] {
 
   const result: BusStop[] = [];
   for (const arr of groups.values()) {
-    if (arr.length === 1) {
-      result.push(arr[0]!);
-      continue;
-    }
     const primary = pickPrimary(arr);
     const minDistance = arr.reduce(
       (m, s) => Math.min(m, s.distanceM ?? Number.POSITIVE_INFINITY),

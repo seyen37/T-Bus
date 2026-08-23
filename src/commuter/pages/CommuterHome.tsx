@@ -56,6 +56,13 @@ export function CommuterHome() {
     [nearby.stops],
   );
 
+  // 搜尋結果同樣要合併。原本只有附近列表有合併，搜尋「中山市場」會一次跳出
+  // 十幾張一模一樣的卡片。
+  const mergedSearchResults = useMemo(
+    () => mergeSamePhysicalStops(searchResults),
+    [searchResults],
+  );
+
   const showingSearch = searchQuery.length > 0;
   const showNearby = !showingSearch;
   const locationSuccess = geoState.status === "success";
@@ -116,7 +123,7 @@ export function CommuterHome() {
           <h2 style={inlineHeadingStyle}>
             {t("home.search.heading", { q: searchQuery })}
           </h2>
-          {searchResults.length === 0 ? (
+          {mergedSearchResults.length === 0 ? (
             <div style={emptyCardStyle}>
               {t("home.search.empty", { q: searchQuery })}
               <div style={emptyHintStyle}>
@@ -124,7 +131,7 @@ export function CommuterHome() {
               </div>
             </div>
           ) : (
-            <StopList stops={searchResults} favorites={favorites} />
+            <StopList stops={mergedSearchResults} favorites={favorites} />
           )}
         </section>
       )}
