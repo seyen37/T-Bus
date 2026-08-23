@@ -250,3 +250,31 @@
 | **刻意不省的那一個 request** | 補完時第一頁會被重抓一次。要省就得把先前那頁傳進去，於是快取裡混著兩個時間點的資料。為了省一個 request 換來這種不一致不划算 |
 | **結果** | 98/98（新增 5 條）。反證四輪：① 使用者路徑改回分頁 → 2 紅 ② 不標 truncated → 3 紅 ③ 詳情不補完整 → 1 紅 ④ 小縣市不升格 → 4 紅 |
 | **我的判斷失誤** | 寫 `fetchAllCityStops` 時只算了 cron 那條路徑的額度帳，沒算使用者路徑。測試全是假的 fetch，量不到「10 個 request 對上每分鐘 5 次」。見 PRINCIPLES #25 |
+
+---
+
+## 2026-08-23
+
+### ADR-024　行尾規則寫進 `.gitattributes`，不依賴 `core.autocrlf`
+
+| | |
+|---|---|
+| **決策** | 加入 `.gitattributes`，內容 `* text=auto` 加上二進位副檔名的明確標記。不改 `core.autocrlf` |
+| **起因** | 兩天的工作要進版控，`git diff --stat` 顯示 39 檔、+7,898 / −6,344。形狀不對：幾乎每個檔案的增刪行數都對稱，連跟本次主題無關的 `taiwanHolidays.ts`、`dictionaries.ts` 都在列 |
+| **根因** | 本 repo 的 `core.autocrlf` **未設定**，也沒有 `.gitattributes`。initial commit 存的是 LF，工作區的 `src/**` 是 CRLF，git 不做轉換 → 每一行都算改過。實測 `--ignore-cr-at-eol` 後只剩 13 檔、+2,432 / −878 —— **26 檔是純行尾翻動，5,400 行雜訊** |
+| **為什麼不是設 `core.autocrlf`** | 那是**機器層級**設定，不隨 repo 走。換一台機器、或多一個協作者，同一個病會再犯一次。`.gitattributes` 讓規則跟著 repo，與各機器的設定無關 |
+| **意外的好處** | 檔案放上去之後 `git diff` **立刻從 39 檔降到 13 檔** —— git 現在會先正規化再比對，所以連 `git add --renormalize` 的正規化 commit 都不必做 |
+| **一併補的 `.gitignore`** | `spike-out/`（含 436.8 MB GTFS zip）、`dist-test/`、`cloudflare-worker/taipei-stops.json`（4.04 MB TDX 原始傾印，無任何程式引用） |
+| **結果** | 六筆 commit 全部乾淨，最後 `git status --short` 為空。姊妹專案 mini-taiwan-pulse 事後也補了同一份設定 |
+| **推翻條件** | 無 |
+
+### ADR-025　進版控切六筆，wrangler v4 不獨立成筆
+
+| | |
+|---|---|
+| **決策** | 兩天的工作切成六筆：行尾與忽略規則／worker 核心＋wrangler v4／前端配合／測試／量測腳本／文件 |
+| **為什麼不是一筆** | 39 檔、25 個新檔一起 commit 等於沒有歷史。之後要 `git bisect` 或回頭問「這個判斷是哪來的」都無從查起 |
+| **為什麼 wrangler v4 併回 worker 那筆** | 原本規劃是七筆，v4 升級獨立。但 `wrangler.toml` 的 v4 語法與 worker 程式碼**互為前提** —— 先 commit 程式碼會缺 binding，先 commit 設定會對不上舊版 wrangler。拆開會留下**中途 checkout 建不起來的 commit**。寧可一筆大一點（2,401 行），也不要留下無法驗證的歷史 |
+| **切分的依據** | 「這一筆單獨 checkout 出來，能不能建起來、能不能理解」。不是依檔案數量或行數平均分配 |
+| **結果** | `516732e..1cbca2f`，origin 與 backup 皆同步 |
+| **推翻條件** | 無 |

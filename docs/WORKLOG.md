@@ -463,6 +463,83 @@ Bearing  StationID  City  CityCode  LocationCityCode  UpdateTime  VersionID
 StopOfRoute / Route 都寫進 KV（UTC 11:00 / 台北時間 19:00 那班）之後，
 跑 `node scripts/warm-v2.mjs`，第一發才是可以跟 1872ms 對照的數字。
 
+## 2026-08-23　進版控
+
+08-21 之後停了兩天。回來第一件事不是寫新功能，是發現**這兩天的工作完全沒進版控**。
+
+### 現況盤點
+
+```
+git log      1 個 commit（07-05 從 mini-taiwan-pulse 分家）
+工作區       39 檔已修改（+7,898 / −6,344）、25 檔未追蹤
+```
+
+未追蹤的那 25 檔包含**這個專案幾乎全部的資產**：
+`docs/ADR.md`（23 條）、`docs/WORKLOG.md`、`docs/PRINCIPLES.md`、`docs/DEPLOY.md`、
+`cloudflare-worker/test/` 底下 10 支測試、`scripts/` 底下 6 支量測腳本。
+
+origin 與 backup 兩個 remote 都設好了，**從 initial 之後一次都沒推過**。
+也就是說：那兩天做的一切 —— 包含揪出 `$top=9999` 截斷、
+把 106 秒的線上退化修回 87 毫秒 —— 只存在於一台機器的工作目錄裡。
+
+### 差點把 5,400 行雜訊一起 commit 進去
+
+原本要照 39 檔的規模去規劃 commit 切分。但那個 diff 的形狀不對：
+**幾乎每個檔案的增刪行數都對稱**，連跟本次主題無關的
+`src/lib/taiwanHolidays.ts`、`src/i18n/dictionaries.ts` 都在列。
+
+```
+git diff --stat                      39 檔、+7,898 / −6,344
+git diff --stat --ignore-cr-at-eol   13 檔、+2,432 /   −878
+```
+
+**26 檔是純行尾翻動。** 5,400 行雜訊會把真正的 2,432 行工作完全埋掉。
+
+根因：本 repo 的 `core.autocrlf` **未設定**，也沒有 `.gitattributes`。
+initial commit 存的是 LF，工作區的 `src/**` 是 CRLF，git 不做轉換
+→ 每一行都算改過。
+
+放上 `.gitattributes`（`* text=auto`）之後，`git diff` **立刻從 39 檔降到 13 檔**
+—— 連正規化 commit 都不必做。見 ADR-024。
+
+### 另一個躺在未追蹤清單裡的東西
+
+`cloudflare-worker/taipei-stops.json`，**4.04 MB**，帶 BOM，
+內容是 `$top=9999` 截斷調查時抓下來的 TDX 原始回應。
+`src` / `test` / `scripts` / `docs` **全都沒有引用它**。
+
+如果照著「未追蹤的都 `git add`」去做，這 4 MB 會永遠留在 repo 歷史裡。
+已加進 `.gitignore` 並刪除。
+
+同時清掉 WORKLOG 先前自己列在「清理」的另外兩項：
+`cloudflare-worker/tail.log`、`spike-out/`（含 436.8 MB 的 GTFS zip）。
+
+### 六筆 commit
+
+```
+a644f94  chore: 加入 .gitattributes 終結行尾雜訊，並補齊 .gitignore        31 +
+ab00704  feat(worker): TDX 額度閘門、站牌分頁與濫用防護，並升 wrangler v4  2,401 +
+ebed1c5  fix(commuter): 前端配合 worker 的精簡格式與分頁調整                  15 +
+36a39b9  test: worker 測試套件（10 支）與 mergeStops 測試                  2,400 +
+a014158  chore(scripts): 量測與探針腳本                                    1,025 +
+1cbca2f  docs: ADR / WORKLOG / PRINCIPLES / DEPLOY / GTFS 評估             1,861 +
+```
+
+`516732e..1cbca2f`，origin 與 backup 皆同步。最後 `git status --short` 為空。
+
+**原本規劃是七筆，wrangler v4 獨立一筆。** 實際做的時候併回 worker 那筆 ——
+`wrangler.toml` 的 v4 語法與 worker 程式碼互為前提，拆開會留下
+**中途 checkout 建不起來的 commit**。見 ADR-025。
+
+### 這一輪學到的
+
+兩天的工作、23 條 ADR、94 條測試、一個上線的 Worker，
+全都靠一台機器的硬碟活著 —— 而且是在「已經設好兩個 remote」的情況下。
+
+**紀律做得再好，沒推出去就等於沒有。** → PRINCIPLES #30
+
+---
+
 ## 待辦與下次起手點
 
 ### 立刻可做的驗證（不需要我）
@@ -559,7 +636,10 @@ cron（每小時）─► 3 個縣市 × 3 支 API，站牌分頁抓完整
 **ADR** 是為什麼這樣決定（含被推翻的）、**PRINCIPLES** 是下次別再犯什麼。
 數字與實測結果放 WORKLOG，取捨與 trade-off 放 ADR，可遷移的教訓放 PRINCIPLES。
 
-### 清理
+### 清理　—— **2026-08-23 已完成**
 
-- `cloudflare-worker/tail.log`（診斷殘留，`*.log` 已被 gitignore）
-- `spike-out/`（含 436.8 MB 的 GTFS zip，已 gitignore，可直接刪）
+- ~~`cloudflare-worker/tail.log`（診斷殘留，`*.log` 已被 gitignore）~~ 已刪
+- ~~`spike-out/`（含 436.8 MB 的 GTFS zip，已 gitignore，可直接刪）~~ 已刪
+- 另外清掉當時沒列到的 `cloudflare-worker/taipei-stops.json`
+  （4.04 MB TDX 原始傾印，無任何程式引用，已加進 `.gitignore`）——
+  它躺在未追蹤清單裡，差點被一起 commit 進去。見 PRINCIPLES #29
