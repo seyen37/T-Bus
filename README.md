@@ -26,7 +26,7 @@ T-Bus 走的是「日常通勤實用」路線，需要 mobile-first、快速載�
 
 - **前端**：React 19 + Vite 6 + React Router 7 + Mapbox GL 3
 - **後端**：Cloudflare Worker（`cloudflare-worker/`）— TDX API OAuth2 proxy + 15s ETA cache + memory-based dedup
-- **資料源**：TDX 運輸資料流通服務 [tdx.transportdata.tw](https://tdx.transportdata.tw/)（個人會員免費、50 req/hour；商用會員價格另計）
+- **資料源**：TDX 運輸資料流通服務 [tdx.transportdata.tw](https://tdx.transportdata.tw/)（個人會員免費、**每分鐘 5 次**；商用會員價格另計）
 - **地圖**：Mapbox GL JS 3（免費方案 100k 請求/月，`.env` VITE_MAPBOX_TOKEN）
 
 ## Quick Start
@@ -86,7 +86,12 @@ Worker endpoint：
 | `GET /commuter-api/stop/:stopId` | 單站詳情（含所有路線）|
 | `GET /commuter-api/eta/:stopId` | 單站即時 ETA |
 
-Worker 對 TDX 端已內建 15s ETA cache + 24h 靜態資料 cache、對個人會員 50 req/hour 已激進節流。
+Worker 對 TDX 端已內建 20s ETA cache + 24h 靜態資料 KV 快取。
+
+> ⚠️ TDX 個人會員的真實限制是**每分鐘 5 次**（2026-08-20 實測，response header 的
+> `x-ratelimit-limit-minute: 5`），不是本文件先前寫的「50 req/hour」。
+> 總量其實寬得多（5 × 60 = 300/hr），但任何 60 秒視窗內只能打 5 次，所以併發特別危險。
+> cron 預熱會讀取剩餘額度主動讓路給使用者的即時查詢。詳見 `docs/` 與 `scripts/tdx-ratelimit-probe.mjs`。
 
 ## 差異化：跟 Google Maps 有什麼不一樣
 
