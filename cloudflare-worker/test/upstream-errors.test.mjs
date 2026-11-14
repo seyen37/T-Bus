@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 
 /** 哪些 URL 片段要回錯誤 */
 let failPatterns = [];
-/** false | "invalid" | "ratelimited" */
+/** false | "invalid" | "ratelimited" | "rejected" */
 let tokenFails = false;
 
 const STOP_TPE1 = {
@@ -41,7 +41,16 @@ function installFakeFetch() {
       if (tokenFails === "ratelimited") {
         return new Response('{"message":"API rate limit exceeded"}', { status: 429 });
       }
+      if (tokenFails === "rejected") {
+        // 實測（2026-08-25）：正確 id + 錯 secret，以及正確憑證但帳號因月點數
+        // 用盡被停權，token endpoint 都回這同一個 unauthorized_client，分不出來。
+        return new Response(
+          '{"error":"unauthorized_client","error_description":"Invalid client credentials"}',
+          { status: 400 },
+        );
+      }
       if (tokenFails) {
+        // 只有 client_id 本身打錯才會回 invalid_client（實測 wrong id）
         return new Response('{"error":"invalid_client"}', { status: 400 });
       }
       return new Response(JSON.stringify({ access_token: "tok", expires_in: 86400 }), {
@@ -214,6 +223,27 @@ describe("/health 不能說謊", () => {
     );
     assert.equal(body.tdx.reason, "rate_limited");
     assert.notEqual(body.tdx.auth, "failed", "絕不能指控一個沒被驗證過的憑證");
+  });
+
+  test("★ unauthorized_client（停權或 secret 錯）→ 503，auth: rejected，兩種可能都要講", async () => {
+    // 2026-08-25：基礎會員每月 3 點虛擬點數用盡、金鑰被停權。實測 token endpoint
+    // 回 400 unauthorized_client，跟「secret 打錯」的回應一字不差，分不出來。
+    // 健康檢查要誠實地把兩種可能都說出來，而不是像舊版誤報成憑證壞掉 ——
+    // 那會害人去重貼 secret，實際上該做的是等月初重置或升級方案。
+    const { worker } = await fresh();
+    tokenFails = "rejected";
+
+    const res = await worker.fetch(req("/commuter-api/health"), env());
+    const body = await res.json();
+
+    assert.equal(res.status, 503);
+    assert.equal(body.ok, false);
+    assert.equal(body.tdx.auth, "rejected", `應為 rejected，實際 ${JSON.stringify(body.tdx)}`);
+    assert.equal(body.tdx.reason, "credentials_rejected");
+    assert.notEqual(body.tdx.auth, "failed", "停權不能被誤報成憑證壞掉");
+    assert.match(body.tdx.note, /點數/, "訊息要點出「月點數用盡停權」這個可能");
+    assert.match(body.tdx.note, /secret/, "訊息也要保留「secret 設錯」這個可能");
+    assert.ok(body.tdx.error, "要帶原始錯誤訊息");
   });
 
   test("憑證正常 → 200 且 auth ok", async () => {

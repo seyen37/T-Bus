@@ -391,21 +391,56 @@ async function handleHealth(origin: string | null, env: Env): Promise<Response> 
     await getTdxToken(env);
   } catch (e) {
     const msg = (e as Error).message;
-    // 429 = 被限流，憑證沒被驗證過，不能說它壞掉
+    // token endpoint 的失敗要分四類，因為每一類的處置完全不同：
+    //   429 / rate limit  → 被限流，憑證沒被驗證過，一分鐘後就會好
+    //   unauthorized_client → client_id 存在但憑證被拒。實測（2026-08-25）這個
+    //     回應**同時**涵蓋「client secret 設錯」與「基礎會員月點數用盡被停權」
+    //     兩種情況：正確 id + 錯 secret、以及正確 id + 正確 secret 但帳號停權，
+    //     token endpoint 都回同一個 400 unauthorized_client / Invalid client
+    //     credentials，分不出來。所以只能誠實地兩種都講、指向會員中心，
+    //     絕不能像舊版一樣一律報成 auth: "failed"（那會害人去重貼 secret，
+    //     實際上要做的是等月初重置或升級方案）。
+    //   invalid_client → client_id 本身不存在/打錯（實測 wrong id 才會回這個）
+    //   其他 → 未知錯誤，維持 auth: "failed"
     const rateLimited = msg.includes("429") || msg.includes("rate limit");
+    const rejected = msg.includes("unauthorized_client");
+    const unknownClient = msg.includes("invalid_client");
+    let tdx: Record<string, unknown>;
+    if (rateLimited) {
+      tdx = {
+        configured: true,
+        auth: "unverified",
+        reason: "rate_limited",
+        note: "TDX 限流，憑證未能驗證。憑證本身可能是好的。",
+        error: msg,
+      };
+    } else if (rejected) {
+      tdx = {
+        configured: true,
+        auth: "rejected",
+        reason: "credentials_rejected",
+        note:
+          "TDX 以 unauthorized_client 拒發 token。此回應無法區分兩種情況：" +
+          "(1) client secret 設錯；(2) 基礎會員每月虛擬點數（3 點/月）用盡、" +
+          "金鑰被停權（月初重置）。請到 TDX 會員中心的點數用量確認是哪一種。",
+        error: msg,
+      };
+    } else if (unknownClient) {
+      tdx = {
+        configured: true,
+        auth: "failed",
+        reason: "unknown_client",
+        note: "TDX 回 invalid_client，通常代表 client_id 不存在或設錯。",
+        error: msg,
+      };
+    } else {
+      tdx = { configured: true, auth: "failed", error: msg };
+    }
     return json(
       {
         ok: false,
         source: "tdx",
-        tdx: rateLimited
-          ? {
-              configured: true,
-              auth: "unverified",
-              reason: "rate_limited",
-              note: "TDX 限流，憑證未能驗證。憑證本身可能是好的。",
-              error: msg,
-            }
-          : { configured: true, auth: "failed", error: msg },
+        tdx,
         rateLimit: rateLimitInfo(),
         timestamp,
       },
