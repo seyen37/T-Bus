@@ -36,8 +36,26 @@ import {
  *
  * 前端維持每 10 秒 poll：其中一半會命中 Worker 記憶體快取，不產生 TDX 呼叫。
  */
-const TTL_CITY_STOPS = 86400;          // 1 day: 整城市站點列表(核心優化)
-const TTL_STATIC_ROUTES = 86400;       // 1 day: 路線結構
+/**
+ * 靜態資料的 TTL = 7 天。
+ *
+ * ⚠️ **這個數字是額度預算算出來的，不是「一週聽起來剛好」。** 要改它之前先算帳。
+ *
+ * TDX 免費層 3 點/月 ≈ 400 MB。實測（ADR-027）cron 消耗 85 到 100 MB/日，
+ * 當時每個縣市每日被熱 4.2 次，所以**全縣市跑完一輪約 20 到 24 MB**。
+ *   400 MB ÷ (20 到 24 MB) = 一個月跑得起 16 到 20 輪 ≈ 每 1.5 到 1.9 天一輪
+ * TTL 7 天 → 每月約 4.3 輪 → **86 到 103 MB/月，對 400 MB 有 3.9 到 4.7 倍邊際**。
+ *
+ * 原本是 24 小時，而那個數字沒有任何推導 —— 只是「一天」。
+ * 配上每小時一班的 cron，等於每天抓 4.2 次去維護一份只需要抓 1 次的資料。
+ *
+ * 代價：站牌與路線最舊 7 天。公車路線的實質變動（新路線、改線）是以週到月
+ * 為單位，不是以日。ETA 不受影響，仍是 20 秒。
+ *
+ * 12/1 金鑰復活後要量真實月消耗回填 ADR-027，再決定要不要調整。
+ */
+const TTL_CITY_STOPS = 7 * 86400;      // 7 days: 整城市站點列表
+const TTL_STATIC_ROUTES = 7 * 86400;   // 7 days: 路線結構
 const TTL_ETA = 20;                    // 20 sec: 即時到站，對齊 TDX 刷新頻率
 /** cron 預熱時要留給使用者的每分鐘額度 */
 const RESERVE_FOR_USERS = 3;
@@ -112,32 +130,22 @@ export const MAJOR_CITIES = [
 /**
  * cron 預熱清單 —— 跟搜尋清單分開。
  *
- * 這裡列的是 `citiesNear()` 實際可能回傳的**全部** 17 個縣市。只熱 6 都的話，
- * 使用者在新竹、苗栗、彰化、南投、雲林、嘉義、屏東、宜蘭、花蓮、台東
- * 開 App，第一次一定踩冷啟動（要現抓整城市資料，實測約 5 秒）。
+ * **2026-11-14 從 17 個縣市縮到北北桃 3 個**（ADR-031），理由是額度：
+ * 預熱 17 個縣市是在為一個不存在的全國使用者群每天付費。這個 App 的
+ * 使用者在林口通勤，`citiesNear()` 對那個座標回傳的就是這三個。
  *
- * 預熱只是把資料寫進 KV，不會把它們同時載進記憶體，所以沒有 MAJOR_CITIES
- * 那個記憶體上限的問題。
+ * **不在這份清單裡的縣市仍然查得到**，走 lazy：使用者路徑會抓第一頁並在
+ * 回應裡標 `partial.truncatedCities`（ADR-023）。代價只是該縣市第一次
+ * 查詢比較慢，而且只有真的有人用才付那個錢。
+ *
+ * ⚠️ 要加縣市回來之前先算額度帳（見 TTL_CITY_STOPS 上面那段的算法），
+ * 不要因為「涵蓋多一點比較好」就加 —— 2026-08-25 金鑰就是這樣被停權的。
+ * 12/1 量到真實月消耗之後才有依據。
  */
 export const WARM_CITIES = [
-  // 6 直轄市放前面，排在每天最前面的班次
   "Taipei",
   "NewTaipei",
   "Taoyuan",
-  "Taichung",
-  "Tainan",
-  "Kaohsiung",
-  "Hsinchu",
-  "HsinchuCounty",
-  "MiaoliCounty",
-  "ChanghuaCounty",
-  "NantouCounty",
-  "YunlinCounty",
-  "ChiayiCounty",
-  "PingtungCounty",
-  "YilanCounty",
-  "HualienCounty",
-  "TaitungCounty",
 ];
 
 /**
@@ -759,35 +767,6 @@ export async function citiesWithFullStops(env: Env): Promise<Set<string> | null>
   return out;
 }
 
-/**
- * 決定這一班要熱哪些縣市：**缺完整版的排前面**，再用輪替表補滿。
- *
- * 為什麼需要：輪替表是死的 `(hour × 3) mod 17`，所以 2026-08-21 升 KV v2
- * 之後台北要空等到 UTC 11:00 才被補（因為它排在那個位置）。
- * 有了這個，升版後**第一班** cron 就會自己去補空的，不用人工介入 ——
- * 而 KV 升版這件事以後還會再發生。
- *
- * 為什麼上限維持 CITIES_PER_RUN 而不是「一次補完」：一班的長度要可預測，
- * log 才看得懂。全缺的時候第一班就會補到台北（它是 WARM_CITIES 第一個），
- * 剩下的下一班繼續 —— 缺的沒補完之前，它們每一班都會排在前面。
- *
- * 純函式，好測。
- */
-export function orderedWarmTargets(
-  rotation: string[],
-  missing: string[],
-  limit = CITIES_PER_RUN,
-): string[] {
-  const out: string[] = [];
-  for (const list of [missing, rotation]) {
-    for (const city of list) {
-      if (out.length >= limit) return out;
-      if (!out.includes(city)) out.push(city);
-    }
-  }
-  return out;
-}
-
 export async function warmScheduledCities(
   env: Env,
   scheduledTimeMs: number,
@@ -796,20 +775,36 @@ export async function warmScheduledCities(
   const t0 = Date.now();
   const deadlineAtMs = t0 + deadlineMs;
 
-  const rotation = citiesToWarm(scheduledTimeMs);
   const warmed = await citiesWithFullStops(env);
-  // warmed === null 是「盤點不出來」，這時不能假裝全部都缺（見上面的說明）
-  const missing = warmed === null ? [] : WARM_CITIES.filter((c) => !warmed.has(c));
-  const cities = orderedWarmTargets(rotation, missing);
 
-  // log 要分得出「補缺」與「輪替」—— 兩者的意義完全不同：
-  // 補缺是「這個縣市現在沒有完整資料」，輪替是「例行刷新」。
-  const label = (c: string) => (missing.includes(c) ? `${c}(補缺)` : c);
-  console.log(
-    `[cron] 本班預熱 ${cities.length} 個縣市: ${cities.map(label).join(", ")}` +
-      `（KV 已有完整版 ${warmed === null ? "盤點不出來" : `${warmed.size}/${WARM_CITIES.length}`}` +
-      `，截止 ${fmtDuration(deadlineMs)}）`,
-  );
+  // **只補缺。輪替表不再填滿空位。**
+  //
+  // 2026-11-14（ADR-031）：TTL 就是刷新週期 —— key 還在，代表那個縣市的資料
+  // 仍在有效期內，這一班就不該碰它。先前會用輪替表把名額填滿到 CITIES_PER_RUN，
+  // 那在「清單 17 個、每班 3 個」時只是浪費；但清單縮到 3 個之後，填滿等於
+  // **每小時重熱全部縣市（24 次/日）**，比縮之前更糟。
+  //
+  // warmed === null 是「盤點不出來」（沒綁 KV 或 list 爆掉），這時退回輪替表，
+  // 否則會變成永遠不預熱。
+  const fallback = warmed === null;
+  const cities = fallback
+    ? citiesToWarm(scheduledTimeMs)
+    : WARM_CITIES.filter((c) => !warmed.has(c)).slice(0, CITIES_PER_RUN);
+
+  if (cities.length === 0) {
+    console.log(
+      `[cron] 本班無事可做：${WARM_CITIES.length} 個縣市的完整版都還在有效期內` +
+        `（TTL ${Math.round(TTL_CITY_STOPS / 86400)} 天）。0 個 TDX request。`,
+    );
+  } else {
+    console.log(
+      `[cron] 本班預熱 ${cities.length} 個縣市: ${cities.join(", ")}` +
+        (fallback
+          ? "（⚠️ KV 盤點不出來，退回輪替表）"
+          : `（補缺；KV 已有完整版 ${warmed.size}/${WARM_CITIES.length}）`) +
+        `，截止 ${fmtDuration(deadlineMs)}`,
+    );
+  }
 
   const results: WarmCityResult[] = [];
   const skipped: string[] = [];

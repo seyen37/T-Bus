@@ -15,7 +15,6 @@ import {
   WARM_CITIES,
   CITIES_PER_RUN,
   MAJOR_CITIES,
-  orderedWarmTargets,
   citiesWithFullStops,
 } from "../dist/tdx-endpoints.js";
 
@@ -38,17 +37,14 @@ function aDayOfRuns() {
 }
 
 describe("預熱清單涵蓋率", () => {
-  test("★ citiesNear 可能回傳的每個縣市，都要在預熱清單裡", () => {
-    const seen = allCitiesNearCanReturn();
-    const warmed = new Set(WARM_CITIES);
-    const missing = [...seen].filter((c) => !warmed.has(c));
-
-    assert.deepEqual(
-      missing,
-      [],
-      `這些縣市 citiesNear 會回傳但沒被預熱，使用者會踩冷啟動：${missing.join(", ")}`,
-    );
-  });
+  // ⚠️ 這一節在 2026-11-14 被重寫（ADR-031）。
+  //
+  // 原本的 invariant 是「citiesNear 可能回傳的每個縣市都要在預熱清單裡」，
+  // 依據是 ADR-008（不預熱就會踩冷啟動）。那條**已被刻意推翻** —— 預熱 17 個
+  // 縣市的額度代價是金鑰每月被停權，而 ADR-023 之後非預熱縣市仍然查得到
+  // （第一頁 + truncatedCities）。涵蓋率不再是 invariant，額度才是。
+  //
+  // 新的保證在 test/warm-budget.test.mjs。這裡只留仍然成立的那兩條。
 
   test("預熱清單裡沒有 citiesNear 永遠不會回傳的縣市（避免浪費額度）", () => {
     const seen = allCitiesNearCanReturn();
@@ -57,70 +53,59 @@ describe("預熱清單涵蓋率", () => {
     assert.deepEqual(useless, [], `這些縣市預熱了但 citiesNear 不會用到：${useless.join(", ")}`);
   });
 
-  test("總共 17 個縣市，沒有重複", () => {
-    assert.equal(WARM_CITIES.length, 17);
-    assert.equal(new Set(WARM_CITIES).size, 17, "清單裡有重複");
+  test("清單沒有重複", () => {
+    assert.equal(new Set(WARM_CITIES).size, WARM_CITIES.length, "清單裡有重複");
   });
 });
 
-describe("每小時輪替", () => {
-  test("每班固定 3 個城市", () => {
+describe("輪替表（現在只是 fallback）", () => {
+  // ⚠️ 這一節在 2026-11-14 整節重寫（ADR-031）。
+  //
+  // citiesToWarm 原本是預熱的**主演算法**：17 個縣市、每班 3 個、用 UTC 小時
+  // 當 offset 滑動，靠 gcd(3,17)=1 保證一天涵蓋全部。現在涵蓋改由「補缺」
+  // 保證（key 過期才補），輪替表只在**盤點不出來**時當 fallback。
+  //
+  // 原本這裡有四條測試是綠的但已經在說謊：
+  //   「一天 24 班要涵蓋全部 17 個縣市」 → 清單只有 3 個，標題是假的
+  //   「每個縣市一天至少熱到 2 次」       → 跟 ADR-031 完全相反，現在要的是
+  //                                        每 7 天 1 次
+  //   「6 都排在每天最前面幾班」         → 清單裡沒有 6 都的概念了
+  //   「跨小時應該換組」                 → 清單 ≤ 每班名額，每班都是同一組
+  // 綠燈不代表測試還在描述這個系統。
+
+  test("回傳的縣市都在預熱清單裡", () => {
     for (const run of aDayOfRuns()) {
-      assert.equal(run.length, CITIES_PER_RUN);
-      assert.equal(new Set(run).size, CITIES_PER_RUN, "同一班內有重複城市");
+      for (const c of run) {
+        assert.ok(WARM_CITIES.includes(c), `${c} 不在 WARM_CITIES 裡`);
+      }
     }
   });
 
-  test("★ 一天 24 班要涵蓋全部 17 個縣市，一個都不能漏", () => {
-    const covered = new Set(aDayOfRuns().flat());
-    const missed = WARM_CITIES.filter((c) => !covered.has(c));
-
-    assert.deepEqual(
-      missed,
-      [],
-      `這些縣市一整天都沒被輪到：${missed.join(", ")}（檢查 CITIES_PER_RUN 與清單長度是否互質）`,
-    );
+  test("同一班內不重複", () => {
+    for (const run of aDayOfRuns()) {
+      assert.equal(new Set(run).size, run.length, `同一班有重複：${run.join(",")}`);
+    }
   });
 
-  test("每個縣市一天至少熱到 2 次，TTL 24h 才有餘裕", () => {
-    const counts = new Map();
-    for (const c of aDayOfRuns().flat()) counts.set(c, (counts.get(c) ?? 0) + 1);
-    const thin = WARM_CITIES.filter((c) => (counts.get(c) ?? 0) < 2);
-
-    assert.deepEqual(thin, [], `這些縣市一天只熱到不到 2 次：${thin.join(", ")}`);
+  test("清單比每班名額短時，fallback 回整份清單", () => {
+    // 這是現在的實際情形（3 個縣市、名額 3）。fallback 要能把全部補上，
+    // 否則盤點不出來的那幾班會漏掉縣市。
+    if (WARM_CITIES.length > CITIES_PER_RUN) return; // 清單變長時這條不適用
+    for (const run of aDayOfRuns()) {
+      assert.deepEqual([...run].sort(), [...WARM_CITIES].sort());
+    }
   });
 
   test("★ 每班的 TDX request 數要小到能在幾分鐘內跑完", () => {
-    // 每城市 3 支 API。TDX 是每分鐘 5 次，RESERVE_FOR_USERS = 3 讓預熱每個
+    // 每城市 3 支 API。TDX 每分鐘 5 次，RESERVE_FOR_USERS = 3 讓預熱每個
     // 60 秒視窗只能發 2 次，所以 request 數直接決定這一班要跑多久。
-    // 2026-08-21 本機實測：9 個 request 約 4 分鐘（不是原本註解寫的 3 分鐘）。
+    // 2026-08-21 本機實測：9 個 request 約 4 分鐘。
     //
-    // ⚠️ 這條測試只檢查數量，**沒有真的量時間**。上面的換算是實測值，
-    // 改動 RESERVE_FOR_USERS 或 CITIES_PER_RUN 後要重新實測，不要沿用這個數字。
+    // ⚠️ 這條只檢查數量，**沒有真的量時間**。改動 RESERVE_FOR_USERS 或
+    // CITIES_PER_RUN 後要重新實測，不要沿用這個數字。
     for (const run of aDayOfRuns()) {
       const n = run.length * 3;
-      assert.ok(
-        n <= 12,
-        `一班 ${n} 個 request 太多。每分鐘只有 5 次額度，這班會跑超過 Cloudflare ` +
-          "scheduled worker 能接受的時間。",
-      );
-    }
-  });
-
-  test("分組只看 UTC 小時，不依賴 cron 字串", () => {
-    const a = citiesToWarm(Date.UTC(2026, 7, 21, 5, 0, 0));
-    const b = citiesToWarm(Date.UTC(2026, 7, 21, 5, 59, 0));
-    assert.deepEqual(a, b, "同一小時內應該是同一組");
-
-    const c = citiesToWarm(Date.UTC(2026, 7, 21, 6, 0, 0));
-    assert.notDeepEqual(a, c, "跨小時應該換組");
-  });
-
-  test("6 都排在每天最前面幾班", () => {
-    const firstTwoRuns = [...citiesToWarm(Date.UTC(2026, 7, 21, 0, 0, 0)),
-                          ...citiesToWarm(Date.UTC(2026, 7, 21, 1, 0, 0))];
-    for (const c of MAJOR_CITIES) {
-      assert.ok(firstTwoRuns.includes(c), `${c} 應該排在每天最前面兩班`);
+      assert.ok(n <= 12, `一班 ${n} 個 request 太多，會跑超過 scheduled worker 能接受的時間。`);
     }
   });
 });
@@ -147,58 +132,6 @@ describe("記憶體保護", () => {
 // 空等五小時，期間台北使用者只拿得到第一頁。
 // KV 升版這件事以後還會再發生，所以讓 cron 自己去補空的。
 // ──────────────────────────────────────────────────
-describe("補缺優先", () => {
-  test("★ 缺完整版的縣市排在輪替表前面", () => {
-    const rotation = ["Tainan", "Kaohsiung", "Hsinchu"];
-    const missing = ["Taipei", "NewTaipei"];
-
-    const out = orderedWarmTargets(rotation, missing, 3);
-
-    assert.deepEqual(out, ["Taipei", "NewTaipei", "Tainan"]);
-  });
-
-  test("都不缺的時候，行為跟原本的純輪替一模一樣", () => {
-    const rotation = ["Tainan", "Kaohsiung", "Hsinchu"];
-
-    assert.deepEqual(orderedWarmTargets(rotation, [], 3), rotation);
-  });
-
-  test("★ 全部都缺時，第一班就要補到台北", () => {
-    // 這正是升 v2 當下的狀況。台北是 WARM_CITIES 第一個，
-    // 所以它從「等五小時」變成「等一小時」—— 這條就是那個承諾。
-    const out = orderedWarmTargets(citiesToWarm(Date.UTC(2026, 7, 21, 6)), [...WARM_CITIES]);
-
-    assert.equal(out[0], "Taipei");
-    assert.equal(out.length, CITIES_PER_RUN);
-  });
-
-  test("不會重複：同時出現在缺與輪替裡的縣市只排一次", () => {
-    const out = orderedWarmTargets(["Taipei", "NewTaipei"], ["Taipei"], 3);
-
-    assert.deepEqual(out, ["Taipei", "NewTaipei"]);
-  });
-
-  test("上限就是上限 —— 缺很多也不能讓一班無限膨脹", () => {
-    // 一班的長度要可預測，否則截止時間保護會變成常態，log 就沒人看了
-    const out = orderedWarmTargets([], [...WARM_CITIES], CITIES_PER_RUN);
-
-    assert.equal(out.length, CITIES_PER_RUN);
-  });
-
-  test("★ 缺的補完之前，每一班都會排在前面（不會被輪替表擠掉）", () => {
-    // 模擬連續 6 班，缺 Taipei/NewTaipei/Taoyuan 都沒被補到的情況
-    const missing = ["Taipei", "NewTaipei", "Taoyuan"];
-    for (let h = 0; h < 6; h++) {
-      const out = orderedWarmTargets(citiesToWarm(Date.UTC(2026, 7, 21, h)), missing);
-      assert.deepEqual(
-        out.slice(0, 3),
-        missing,
-        `第 ${h} 班應該還是先補缺，實際 ${out.join(",")}`,
-      );
-    }
-  });
-});
-
 describe("KV 盤點", () => {
   const envWith = (keys, opts = {}) => ({
     CACHE: {
@@ -278,20 +211,4 @@ describe("KV 盤點", () => {
     assert.equal(got.size, 0);
   });
 
-  test("★ 盤點不出來的時候，輪替表要照常運作", async () => {
-    // 這條守的是上面那個分別的實際後果。
-    const hours = [0, 1, 2, 3, 4, 5];
-    const picked = new Set();
-    for (const h of hours) {
-      const warmed = await citiesWithFullStops({}); // null = 不知道
-      const missing = warmed === null ? [] : WARM_CITIES.filter((c) => !warmed.has(c));
-      for (const c of orderedWarmTargets(citiesToWarm(Date.UTC(2026, 7, 21, h)), missing)) {
-        picked.add(c);
-      }
-    }
-    assert.ok(
-      picked.size > CITIES_PER_RUN,
-      `六班應該輪到多個不同縣市，實際只有 ${[...picked].join(",")} —— 輪替表死掉了`,
-    );
-  });
 });
