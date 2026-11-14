@@ -456,3 +456,29 @@ Question（框問題＋已知與未知）→ Options（≥2 個方案，各附 t
 > 「每個縣市一天至少熱到 **2 次**，TTL 24h 才有餘裕」（**跟新決策完全相反**，
 > 新設計要的是每 7 天 1 次）、「6 都排在最前面幾班」、「跨小時應該換組」。
 > 整節重寫，並把「原本哪幾條在說謊」寫進註解。
+
+### 40. `npx` 在找不到專案 `node_modules` 的目錄會下載最新版
+
+`npx <tool>` 先找當前目錄往上的 `node_modules`，找不到就**去 registry 抓最新版**
+然後執行。所以同一條指令在專案根目錄跟在子專案目錄裡，跑的可能是不同版本 ——
+而它不會警告你，只會在輸出開頭印一個你沒注意的版本號。
+
+工具的設定檔也在子專案目錄裡，所以在錯的目錄跑通常還會附帶一個令人困惑的
+「找不到設定」錯誤，把真正的問題（版本飄了）藏起來。
+
+> 出處：在 repo 根目錄跑 `npx wrangler tail`，它臨時下載 **4.162.0**
+> （專案 pin 的是 **4.125.0**）並報「Required Worker name missing」——
+> 因為根目錄沒有 `wrangler.toml`。這個專案 2026-08-21 才因為 wrangler 版本差異
+> 踩過 `compatibility_date` 落差的坑，版本不該在不知不覺中飄。
+
+### 41. 本地的 remote-tracking ref 是快取，不是遠端的狀態
+
+`origin/master` 指到哪，是上一次 push 或 fetch 留下的**本地記錄**。
+要確認遠端真的有什麼，去問遠端：`git ls-remote origin <branch>`。
+
+反過來也成立：`git push` 說「Everything up-to-date」不保證你以為的那幾筆在上面，
+它只是說「本地記錄跟要推的一致」。
+
+> 出處：剛做完三筆 commit，`git push` 卻回「Everything up-to-date」。
+> `git ls-remote` 證實遠端確實是最新的 —— 最可能是編輯器在背景 push 了。
+> **結論是對的，但在問過遠端之前我沒有資格那樣說。**
