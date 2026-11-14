@@ -19,6 +19,7 @@ import {
   cachedCompute,
   cachedPeek,
   cachePut,
+  kvKey,
   refreshCompute,
   type GatedFetch,
 } from "./tdx-client.js";
@@ -238,9 +239,16 @@ interface TdxStopRaw {
   /** 站牌「實際所在」縣市代碼（TPE/NWT/…）。跨市路線會跟 UID 前綴不同。 */
   LocationCityCode?: string;
   /**
-   * 實測台北市沒有回這個欄位。改用 $select 之後我們也沒有要它
-   * （沒在實際回應裡看過的欄位名不放進 $select，打錯 TDX 會直接 400），
-   * 所以 stopCityLabel 不看它。留著只是記錄「這個欄位存在過」。
+   * ⚠️ **`BusStop` 根本沒有這個欄位。**
+   *
+   * 2026-08-21 用不帶 `$select` 的請求拿到完整欄位清單，一共 13 個：
+   * `StopUID StopID AuthorityID StopName StopPosition StopAddress Bearing
+   *  StationID City CityCode LocationCityCode UpdateTime VersionID`
+   * —— 沒有 LocationCity，也沒有任何行政區欄位。
+   *
+   * 留著這一行是當**警告標記**：曾經有一段 `if (raw.LocationCity)` 的分支，
+   * 它從專案第一天起就沒有執行過，而且看起來完全正常。
+   * 要加欄位進 STOP_SELECT 之前先跑 `scripts/probe-select.mjs`。
    */
   LocationCity?: string;
   /** 資料「業管」縣市（例：蘆洲總站由北市業管，City=Taipei 但 LocationCityCode=NWT） */
@@ -714,17 +722,93 @@ const fmtDuration = (ms: number) =>
  * 任何被跳過或截斷的城市都會明確印出來。**不能靜默砍掉工作量**，否則
  * log 看起來會像「這班順利跑完」，實際上有縣市完全沒熱到。
  */
+/**
+ * 問 KV「哪些縣市已經有完整版站牌」。
+ *
+ * ⚠️ **一定要用 `list` 而不是逐一去讀。** `cachedPeek` 會把 value 整個拉回來，
+ * 17 個縣市就是 20 MB 以上被塞進 isolate 記憶體 —— 只為了回答一個「有沒有」。
+ * `list` 只回 key 名，不搬 value。
+ *
+ * 這個查詢**完全不吃 TDX 額度**，只花 KV 讀取（每日 10 萬次額度裡的個位數）。
+ *
+ * KV 的 list 是最終一致的，剛過期的 key 可能還列得出來。這無所謂：
+ * 最壞情況是某個縣市這一班沒被補到，輪替表下一輪還是會輪到它。
+ *
+ * ⚠️ **回 `null` 代表「不知道」，跟回空集合的「確定一個都沒有」是兩件事。**
+ * 沒綁 KV（本機）或 list 爆掉的時候，把它當成「全部都缺」的話，
+ * 每一班都會挑到 WARM_CITIES 最前面那三個，**輪替表等於死掉，
+ * 其餘 14 個縣市永遠不會被預熱** —— 那比不做這個功能還糟。
+ * 不知道的時候要退回純輪替。
+ */
+export async function citiesWithFullStops(env: Env): Promise<Set<string> | null> {
+  if (!env.CACHE) return null;
+  const out = new Set<string>();
+  const prefix = kvKey(cityStopsCacheKey(""));
+  try {
+    let cursor: string | undefined;
+    for (;;) {
+      const res = await env.CACHE.list({ prefix, ...(cursor ? { cursor } : {}) });
+      for (const k of res.keys) out.add(k.name.slice(prefix.length));
+      if (res.list_complete) break;
+      cursor = res.cursor;
+    }
+  } catch (e) {
+    console.warn(`[cron] 盤點 KV 失敗，這一班改用純輪替: ${(e as Error).message}`);
+    return null;
+  }
+  return out;
+}
+
+/**
+ * 決定這一班要熱哪些縣市：**缺完整版的排前面**，再用輪替表補滿。
+ *
+ * 為什麼需要：輪替表是死的 `(hour × 3) mod 17`，所以 2026-08-21 升 KV v2
+ * 之後台北要空等到 UTC 11:00 才被補（因為它排在那個位置）。
+ * 有了這個，升版後**第一班** cron 就會自己去補空的，不用人工介入 ——
+ * 而 KV 升版這件事以後還會再發生。
+ *
+ * 為什麼上限維持 CITIES_PER_RUN 而不是「一次補完」：一班的長度要可預測，
+ * log 才看得懂。全缺的時候第一班就會補到台北（它是 WARM_CITIES 第一個），
+ * 剩下的下一班繼續 —— 缺的沒補完之前，它們每一班都會排在前面。
+ *
+ * 純函式，好測。
+ */
+export function orderedWarmTargets(
+  rotation: string[],
+  missing: string[],
+  limit = CITIES_PER_RUN,
+): string[] {
+  const out: string[] = [];
+  for (const list of [missing, rotation]) {
+    for (const city of list) {
+      if (out.length >= limit) return out;
+      if (!out.includes(city)) out.push(city);
+    }
+  }
+  return out;
+}
+
 export async function warmScheduledCities(
   env: Env,
   scheduledTimeMs: number,
   deadlineMs = WARM_DEADLINE_MS,
 ): Promise<WarmSummary> {
-  const cities = citiesToWarm(scheduledTimeMs);
   const t0 = Date.now();
   const deadlineAtMs = t0 + deadlineMs;
 
+  const rotation = citiesToWarm(scheduledTimeMs);
+  const warmed = await citiesWithFullStops(env);
+  // warmed === null 是「盤點不出來」，這時不能假裝全部都缺（見上面的說明）
+  const missing = warmed === null ? [] : WARM_CITIES.filter((c) => !warmed.has(c));
+  const cities = orderedWarmTargets(rotation, missing);
+
+  // log 要分得出「補缺」與「輪替」—— 兩者的意義完全不同：
+  // 補缺是「這個縣市現在沒有完整資料」，輪替是「例行刷新」。
+  const label = (c: string) => (missing.includes(c) ? `${c}(補缺)` : c);
   console.log(
-    `[cron] 本班預熱 ${cities.length} 個縣市: ${cities.join(", ")}（截止 ${fmtDuration(deadlineMs)}）`,
+    `[cron] 本班預熱 ${cities.length} 個縣市: ${cities.map(label).join(", ")}` +
+      `（KV 已有完整版 ${warmed === null ? "盤點不出來" : `${warmed.size}/${WARM_CITIES.length}`}` +
+      `，截止 ${fmtDuration(deadlineMs)}）`,
   );
 
   const results: WarmCityResult[] = [];
