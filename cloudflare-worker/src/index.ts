@@ -411,7 +411,17 @@ async function handleHealth(origin: string | null, env: Env): Promise<Response> 
         configured: true,
         auth: "unverified",
         reason: "rate_limited",
-        note: "TDX 限流，憑證未能驗證。憑證本身可能是好的。",
+        // ⚠️ 舊版這裡寫「憑證本身可能是好的」。2026-11-15 實測推翻：金鑰因
+        // **點數用盡被停權**期間，token endpoint 連續 12 小時每小時都回
+        // 429 `{"message":"API rate limit exceeded"}`（前一天同一個狀態回的是
+        // 400 unauthorized_client）。所以持續的 429 跟瞬時的每分鐘限流
+        // **在單一回應裡分不出來**，而兩者的處置完全不同：一個等幾十秒，
+        // 一個要等月初或升級方案。不能挑一個講死（PRINCIPLES #33）。
+        note:
+          "TDX 回 429，憑證未能驗證。此回應無法區分兩種情況：" +
+          "(1) 瞬時限流（每分鐘 5 次），等幾十秒即可；" +
+          "(2) 基礎會員每月虛擬點數用盡、金鑰被停權 —— 實測停權期間也會回 429，" +
+          "而且會持續好幾小時。若反覆出現，請到 TDX 會員中心的點數用量確認。",
         error: msg,
       };
     } else if (rejected) {

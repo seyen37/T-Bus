@@ -223,6 +223,25 @@ describe("/health 不能說謊", () => {
     );
     assert.equal(body.tdx.reason, "rate_limited");
     assert.notEqual(body.tdx.auth, "failed", "絕不能指控一個沒被驗證過的憑證");
+
+    // 2026-11-15 補：這段文案原本寫「憑證本身可能是好的」，而線上實測推翻了它 ——
+    // 金鑰因**點數用盡被停權**期間，token endpoint 連續 12 小時每小時都回 429
+    // （前一天同一個狀態回的是 400 unauthorized_client）。
+    // 所以「持續的 429」與「瞬時的每分鐘限流」在單一回應裡分不出來，而兩者的
+    // 處置完全不同：一個等幾十秒，一個要等月初重置或升級方案。
+    //
+    // 這條是補反證抓到的洞：把文案改回舊版時 113 條測試全綠 —— 真正會誤導人的
+    // 那段字沒有任何測試守著。
+    assert.match(
+      body.tdx.note,
+      /點數/,
+      `429 的訊息要點出「點數用盡停權也會回 429」這個可能，實際：${body.tdx.note}`,
+    );
+    assert.doesNotMatch(
+      body.tdx.note,
+      /憑證本身可能是好的/,
+      "不能把「憑證沒問題、等一下就好」當成唯一的故事講死",
+    );
   });
 
   test("★ unauthorized_client（停權或 secret 錯）→ 503，auth: rejected，兩種可能都要講", async () => {

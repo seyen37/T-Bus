@@ -172,3 +172,66 @@ describe("預熱清單的額度帳", () => {
     assert.ok(lazy.length > 0, "台中一帶應該有縣市是走 lazy 的");
   });
 });
+
+describe("拿不到 token 就整班放棄", () => {
+  beforeEach(installFakeFetch);
+
+  /** 讓 token endpoint 回指定狀態 */
+  function tokenFails(status, body) {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes("/token")) {
+        return new Response(body, { status, headers: { "content-type": "application/json" } });
+      }
+      return real(url, init);
+    };
+  }
+
+  test("★ token 拿不到時，一班只試一次，不是每個縣市各試一次", async () => {
+    // 2026-11-15 線上實測：停權期間每班印三份一模一樣的 429，因為
+    // getTdxToken 失敗不快取、三個縣市各自重試。一天 72 次註定失敗的 auth 請求。
+    const { warmScheduledCities } = await fresh();
+    let tokenAttempts = 0;
+    const real = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes("/token")) {
+        tokenAttempts++;
+        return new Response('{"message":"API rate limit exceeded"}', { status: 429 });
+      }
+      return real(url, init);
+    };
+
+    const summary = await warmScheduledCities({ ...baseEnv(), CACHE: makeKV([]) }, AN_HOUR);
+
+    assert.equal(tokenAttempts, 1, `token 只該試一次，實際 ${tokenAttempts} 次`);
+    assert.equal(calls.length, 0, "不該有任何資料請求");
+    assert.deepEqual(summary.cities, []);
+  });
+
+  test("★ 放棄的原因要留在 summary 裡，不能跟「沒缺」長得一樣", async () => {
+    // cities: [] 有兩種完全不同的意思：「每個縣市都還新鮮」與「整班根本沒開始」。
+    // 混在一起的話，log 看起來會像「一切正常，無事可做」。
+    const { warmScheduledCities } = await fresh();
+    tokenFails(429, '{"message":"API rate limit exceeded"}');
+
+    const aborted = await warmScheduledCities({ ...baseEnv(), CACHE: makeKV([]) }, AN_HOUR);
+    assert.ok(aborted.abortedReason, "放棄要有原因");
+    assert.match(aborted.abortedReason, /429/);
+
+    // 對照：真的沒缺的那種空
+    installFakeFetch();
+    const { warmScheduledCities: w2, WARM_CITIES } = await fresh();
+    const idle = await w2({ ...baseEnv(), CACHE: makeKV([...WARM_CITIES]) }, AN_HOUR);
+    assert.deepEqual(idle.cities, []);
+    assert.equal(idle.abortedReason, undefined, "沒缺不是「放棄」");
+  });
+
+  test("token 正常時不受影響", async () => {
+    const { warmScheduledCities } = await fresh();
+
+    const summary = await warmScheduledCities({ ...baseEnv(), CACHE: makeKV([]) }, AN_HOUR);
+
+    assert.ok(summary.cities.length > 0);
+    assert.equal(summary.abortedReason, undefined);
+  });
+});

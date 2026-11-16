@@ -13,6 +13,7 @@
 
 import type { Env, BusStop, BusStopDetail, StopETA, StopRoute, ETAStatus } from "./types.js";
 import {
+  getTdxToken,
   tdxFetchCached,
   tdxFetchCachedStaleOk,
   tdxRefreshCached,
@@ -714,6 +715,11 @@ export interface WarmSummary {
   truncated: WarmCityResult[];
   /** 完全沒輪到就結束了 */
   skipped: string[];
+  /**
+   * 整班在開始前就放棄的原因（目前只有一種：拿不到 TDX token）。
+   * 有值代表 `cities` 是空的，而且**不是因為沒缺**。
+   */
+  abortedReason?: string;
   totalMs: number;
   deadlineMs: number;
 }
@@ -774,6 +780,34 @@ export async function warmScheduledCities(
 ): Promise<WarmSummary> {
   const t0 = Date.now();
   const deadlineAtMs = t0 + deadlineMs;
+
+  // **先確認拿得到 token，拿不到就整班放棄。**
+  //
+  // 2026-11-15：金鑰因點數用盡被停權期間，每一班都是「三個縣市各自重試一次
+  // token、各自失敗」—— 一天 72 次註定失敗的 auth 請求，log 也被三份一模一樣的
+  // 錯誤塞滿。`getTdxToken` 失敗時不快取，所以每個縣市都會再試一次。
+  //
+  // token 是整班的共同前提：拿不到就沒有任何縣市能成功，試三次只是把同一個
+  // 失敗印三遍。改成先探一次，失敗就印一行走人（72 → 24 次/日）。
+  //
+  // **刻意不停用 cron。** 停掉要靠一個人類在 12/1 記得打開，而忘記的後果是
+  // 靜默永不預熱 —— 這個專案一再被咬的那個形狀。保持武裝、月初自動恢復。
+  try {
+    await getTdxToken(env);
+  } catch (e) {
+    const reason = (e as Error).message;
+    console.warn(`[cron] 本班放棄：拿不到 TDX token。0 個資料請求。${reason}`);
+    return {
+      cities: [],
+      completed: [],
+      failed: [],
+      truncated: [],
+      skipped: [],
+      abortedReason: reason,
+      totalMs: Date.now() - t0,
+      deadlineMs,
+    };
+  }
 
   const warmed = await citiesWithFullStops(env);
 
